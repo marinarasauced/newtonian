@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import time
+from contextlib import nullcontext
 
 import newton
 import numpy as np
@@ -87,9 +88,12 @@ class NewtonianSimulator:
         self.viewer: Viewer | None = None
         self.contacts: newton.Contacts | None = None
         self.collision_pipeline: newton.CollisionPipeline | None = None
+        self.observables: newton.solvers.SolverBase.Observables | None = None
+        self._gpu_lock = nullcontext()
 
         # sensors
         self._needs_contacts = False
+        self._observable_kinds: set[str] = set()
 
         # simulation
         self._is_paused = False
@@ -164,11 +168,20 @@ class NewtonianSimulator:
             self.collision_pipeline = newton.CollisionPipeline(self.model, **p.subtree("solver.collision_args").as_kwargs())
             self.contacts = self.collision_pipeline.contacts()
         elif self._needs_contacts:
-            self.contacts = newton.Contacts(rigid_contact_max=self.solver.get_max_contact_count(), soft_contact_max=0, requested_attributes=self.model.get_requested_contact_attributes())
+            self.contacts = self.solver_plugin.create_contacts(self.solver)
+
+        # build solver observables
+        if self._observable_kinds:
+            unsupported = self._observable_kinds - set(self.solver.supported_observables)
+            if unsupported:
+                raise ParameterError(f"solver.type '{solver_type}' does not give the observables {sorted(unsupported)}, which the sensors need")
+            needs_contacts = any(kind == newton.solvers.SolverBase.ObservableKind.CONTACT_F for kind in self._observable_kinds)
+            self.observables = self.solver.observables(kinds=self._observable_kinds, contacts=self.contacts if needs_contacts else None)
 
         # build custom viewer
         if self.viewer_type == "gl":
             self.viewer = viewer.attach(sim=self) if viewer is not None else (NewtonianViewerThread if self.viewer_thread else NewtonianViewer)(sim=self)
+            self._gpu_lock = self.viewer.lock
 
         # build CUDA graph
         self._capture()
@@ -183,16 +196,18 @@ class NewtonianSimulator:
         if not (self.use_cuda_graph and self.device.is_cuda):
             return
 
-        # warm up '_simulate' before capture for graph.
-        self._simulate()
+        with self._gpu_lock:
 
-        # capture '_simulate'.
-        with wp.ScopedCapture() as capture:
+            # warm up '_simulate' before capture for graph.
             self._simulate()
-        self.graph = capture.graph
 
-        # restore simulator states to before warm up.
-        self._restore()
+            # capture '_simulate'.
+            with wp.ScopedCapture() as capture:
+                self._simulate()
+            self.graph = capture.graph
+
+            # restore simulator states to before warm up.
+            self._restore()
 
     def _simulate(self, substeps: int | None = None) -> None:
         """
@@ -212,15 +227,11 @@ class NewtonianSimulator:
                 self.collision_pipeline.collide(state=self.state_0, contacts=self.contacts)
 
             # step physics once
-            self.solver.step(state_in=self.state_0, state_out=self.state_1, control=self.control, contacts=self.contacts, dt=self.sim_dt)
+            self.solver.step(state_in=self.state_0, state_out=self.state_1, control=self.control, contacts=self.contacts, dt=self.sim_dt, observables=self.observables)
             if n % 2 and i == n - 1:
                 self.state_0.assign(other=self.state_1)
             else:
                 self.state_0, self.state_1 = self.state_1, self.state_0
-
-        # update contacts through plugin
-        if self._needs_contacts and self.contacts is not None:
-            self.solver_plugin.update_contacts(solver=self.solver, contacts=self.contacts, state=self.state_0)
 
     def _restore(self) -> None:
         """
@@ -265,23 +276,25 @@ class NewtonianSimulator:
         """
         if self.viewer is None:
             return
-        self.viewer.render(time=self.sim_time, state=self.state_0, contacts=self.contacts)
+        with self._gpu_lock:
+            self.viewer.render(time=self.sim_time, state=self.state_0, contacts=self.contacts)
 
     def reset(self) -> None:
         """
         Resets the simulator to its initial states.
         """
-        self._restore()
-        joint_target_q, joint_target_qd, joint_f = self._buffers_initial
-        self.buffers.joint_target_q[:] = joint_target_q
-        self.buffers.joint_target_qd[:] = joint_target_qd
-        self.buffers.joint_f[:] = joint_f
-        self.buffers.write(control=self.control)
+        with self._gpu_lock:
+            self._restore()
+            joint_target_q, joint_target_qd, joint_f = self._buffers_initial
+            self.buffers.joint_target_q[:] = joint_target_q
+            self.buffers.joint_target_qd[:] = joint_target_qd
+            self.buffers.joint_f[:] = joint_f
+            self.buffers.write(control=self.control)
 
-        # plugins
-        for item in self.plugins:
-            item.reset()
-        self.benchmarker.reset()
+            # plugins
+            for item in self.plugins:
+                item.reset()
+            self.benchmarker.reset()
         self.frame = 0
         self._warmup_remaining = self.warmupsteps
 
@@ -291,11 +304,18 @@ class NewtonianSimulator:
         """
         self._needs_contacts = True
 
+    def require_observables(self, kinds: set[str] | frozenset[str]) -> None:
+        """
+        Called by sensors in 'on_model' to request solver observables.
+        """
+        self._observable_kinds |= set(kinds)
+
     def sense(self) -> list[Sensor]:
         """
         Calls sensor updates that are due at current sim time.
         """
-        return update_sensors(sim=self, sensors=self.sensors)
+        with self._gpu_lock:
+            return update_sensors(sim=self, sensors=self.sensors)
 
     @property
     def sim_time(self) -> float:
@@ -323,23 +343,25 @@ class NewtonianSimulator:
         """
         Steps the physics safely.
         """
-        # apply inputs
-        for item in self.inputs:
-            item.control(sim=self)
+        with self._gpu_lock:
 
-        # benchmark
-        self.benchmarker.update(t=self.sim_time)
+            # apply inputs
+            for item in self.inputs:
+                item.control(sim=self)
 
-        # write targets to device
-        if self.buffers.dirty:
-            self.buffers.write(control=self.control)
+            # benchmark
+            self.benchmarker.update(t=self.sim_time)
 
-        # simulate one frame
-        with wp.ScopedDevice(device=self.device):
-            if self.graph is not None:
-                wp.capture_launch(graph=self.graph)
-            else:
-                self._simulate()
+            # write targets to device
+            if self.buffers.dirty:
+                self.buffers.write(control=self.control)
+
+            # simulate one frame
+            with wp.ScopedDevice(device=self.device):
+                if self.graph is not None:
+                    wp.capture_launch(graph=self.graph)
+                else:
+                    self._simulate()
         self.frame += 1
 
     @property
@@ -354,7 +376,7 @@ class NewtonianSimulator:
         """
         """
         end = time.monotonic() + budget
-        with wp.ScopedDevice(device=self.device):
+        with wp.ScopedDevice(device=self.device), self._gpu_lock:
             while self._warmup_remaining > 0 and time.monotonic() < end:
                 n = min(self._warmup_remaining, self.substeps)
                 if self.graph is not None and n == self.substeps:

@@ -40,6 +40,7 @@ class _Base(SensorFixed):
         p = self.p
 
         self.imu = newton.sensors.SensorIMU(model=sim.model, sites=[self.site])
+        sim.require_observables(kinds=self.imu.solver_observable_kinds)
         self.accel_std = p.get_float(key="accel_noise_std", default=0.0, at_least=0.0)
         self.gyro_std = p.get_float(key="gyro_noise_std", default=0.0, at_least=0.0)
         self.publish_orientation = p.get_bool(key="orientation", default=True)
@@ -89,7 +90,9 @@ class SensorImu(_Base):
         """
         Reads the orientation, angular velocity, and linear acceleration, and adds noise.
         """
-        self.imu.update(state=sim.state)
+        if sim.observables is None:
+            raise ValueError("sensor cannot update when observables are missing")
+        self.imu.update(state=sim.state, observables=sim.observables)
         self.data = _Data(
             quat=self.pose(cache=cache)[3:],
             gyro=self.imu.gyroscope.numpy()[0] + noise(sim=sim, std=self.gyro_std, shape=3),

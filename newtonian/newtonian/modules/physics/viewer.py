@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Protocol
 
+import contextlib
 import copy
 import queue
 import threading
@@ -57,6 +58,25 @@ def _serialize_streams() -> None:
     _streams_serialized = True
 
 
+def _wrap_picking(picking, lock: threading.RLock) -> None:
+    """
+    Serializes 'picking' Warp calls against the simulator thread using 'lock'.
+    """
+    if getattr(picking, "_newtonian_locked", False):
+        return
+    for name in ("pick", "update", "release"):
+        fn = getattr(picking, name, None)
+        if fn is None:
+            continue
+
+        def locked(*args, _fn=fn, **kwargs):
+            with lock:
+                return _fn(*args, **kwargs)
+
+        setattr(picking, name, locked)
+    picking._newtonian_locked = True
+
+
 class _StatsProxy:
     """
     Forwards imgui calls during the stats overlay and inserts one extra line directly below 'FPS:'.
@@ -93,19 +113,31 @@ class NewtonianViewer:
     """
     Newton GL viewer with a control panel, kept across rebuilds.
     """
+    lock = contextlib.nullcontext()
 
     def __init__(self, sim: _ViewerHost) -> None:
         """
         Opens the viewer window for 'sim'.
         """
-        self.gl = newton.viewer.ViewerGL()
+        self.gl = newton.viewer.ViewerGL(legacy_gui=True)
         self._reset_requested = False
         self._rtf = 0.0
         self._rtf_window: tuple[float, float] | None = None
         self._render_setup()
         self._ui_setup()
+        window = getattr(getattr(self.gl, "renderer", None), "window", None)
+        if window is not None and hasattr(window, "push_handlers"):
+            window.push_handlers(on_deactivate=self._on_deactivate)
         self.attach(sim=sim)
         self._camera_initial = self._camera_get()
+
+    def _on_deactivate(self) -> None:
+        """
+        Releases an active pick when the window loses focus so a missed mouse-release cannot stick.
+        """
+        picking = getattr(self.gl, "picking", None)
+        if picking is not None and picking.is_picking():
+            picking.release()
 
     def attach(self, sim: _ViewerHost) -> NewtonianViewer:
         """
@@ -113,6 +145,13 @@ class NewtonianViewer:
         """
         self.sim = sim
         self.gl.set_model(model=sim.model)
+        picking = getattr(self.gl, "picking", None)
+        if picking is not None:
+            load_kernels = getattr(picking, "_load_kernels", None)
+            if load_kernels is not None:
+                with _STREAM_LOCK:
+                    load_kernels()
+            _wrap_picking(picking=picking, lock=_STREAM_LOCK)
         # self._render_planes()
         # register custom ui elements upon model changes
         if self.gl.gui is not None:
@@ -163,15 +202,17 @@ class NewtonianViewer:
             self._rtf = (sim_time - self._rtf_window[1]) / wall_dt
             self._rtf_window = (now, sim_time)
 
-    def render(self, time: float, state: newton.State, contacts: newton.Contacts | None) -> None:
+    def render(self, time: float, state: newton.State, contacts: newton.Contacts | None, lock: contextlib.AbstractContextManager = contextlib.nullcontext()) -> None:
         """
         Renders one frame for the simulator's Newton GL viewer.
+        Holds 'lock' while the viewer launches kernels on the shared stream, because 'log_state' can capture a CUDA graph.
         """
         self._update_rtf(sim_time=time)
         self.gl.begin_frame(time=time)
-        self.gl.log_state(state=state)
-        if contacts is not None:
-            self.gl.log_contacts(contacts=contacts, state=state)
+        with lock:
+            self.gl.log_state(state=state)
+            if contacts is not None:
+                self.gl.log_contacts(contacts=contacts, state=state)
         self.gl.end_frame()
 
     def draw_lines(self, name: str, starts: np.ndarray | None, ends: np.ndarray | None, colors: np.ndarray | None, device: wp.Device, width: float = 1.5) -> None:
@@ -271,11 +312,11 @@ class NewtonianViewer:
         gui.is_capturing = lambda: gui.is_available and bool(gui.ui.io.want_text_input)    # type: ignore[method-assign]
         render_stats = gui._render_stats_overlay
 
-        def _render_stats() -> None:
+        def _render_stats(**kwargs) -> None:
             imgui = gui.ui.imgui
             gui.ui.imgui = _StatsProxy(imgui=imgui, after_fps=lambda: imgui.text(f"RTF: {self._rtf:.2f}x"))
             try:
-                render_stats()
+                render_stats(**kwargs)
             finally:
                 gui.ui.imgui = imgui
 
@@ -357,6 +398,7 @@ class _NewtonianViewerSimulator:
 class NewtonianViewerThread:
     """
     """
+    lock = _STREAM_LOCK
 
     def __init__(self, sim: NewtonianSimulator) -> None:
         """
@@ -512,12 +554,13 @@ class NewtonianViewerThread:
                     except queue.Empty:
                         break
                     try:
-                        fn()
+                        with _STREAM_LOCK:
+                            fn()
                     finally:
                         done.set()
                 job, self._job = self._job, None
                 if job is not None:
-                    self._real.render(time=job[0], state=job[1], contacts=job[2])
+                    self._real.render(time=job[0], state=job[1], contacts=job[2], lock=_STREAM_LOCK)
                     self._busy = False
         except BaseException as e:
             self._error = e

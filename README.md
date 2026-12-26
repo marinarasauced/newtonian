@@ -38,9 +38,10 @@ Parts of this repository (benchmarking, code reviews, documentation) were develo
 |---|---|
 | ROS 2 | Lyrical |
 | Python | 3.14 |
-| Newton | 1.8.0 |
-| Warp | 1.18.0 |
-| GPU (optional) | NVIDIA, CUDA 13 |
+| Newton | 1.9.0 |
+| MuJoCo | 4.1.0 (`mujoco_core`, `mujoco_warp`) |
+| Warp | 1.20.1 |
+| GPU (optional) | NVIDIA, CUDA 13 (driver R580 or newer, Turing or newer) |
 
 Install Python dependencies into a virtual environment (site-packages installation works but is not recommended) and ROS dependencies with `rosdep`.
 
@@ -58,6 +59,13 @@ Create a virtual environment and install the Python dependencies:
 ```zsh
 python3 -m venv --system-site-packages ~/.virtualenvs/newtonian
 source ~/.virtualenvs/newtonian/bin/activate
+pip install -r ~/ros2_ws/src/newtonian/requirements.txt
+```
+
+If the environment has Newton 1.8 or older, remove the old MuJoCo bindings first, because MuJoCo 4 moves them from `mujoco` to `mujoco_core`:
+
+```zsh
+pip uninstall -y mujoco
 pip install -r ~/ros2_ws/src/newtonian/requirements.txt
 ```
 

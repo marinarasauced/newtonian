@@ -30,7 +30,7 @@ newtonian/
                 robots/          mjcf, urdf, usd
                 sensors/         imu, lidar, camera, odometry, jointstate, contact
                 inputs/          racecar, jointcommand, markers
-                solvers/         mujoco, featherstone, kamino, xpbd
+                solvers/         mujoco, featherstone, kamino, peach, xpbd
     config/                      scene configs and terrains/*.yaml presets
     descriptions/                robot models and track maps
     launch/                      sim.launch.py, viz.launch.py

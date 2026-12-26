@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+import newton
 import numpy as np
 
 from builtin_interfaces.msg import Time
@@ -54,7 +55,7 @@ class _Base(Sensor):
 
         self.publish_effort = sim.solver_plugin.reports_actuator_forces
         if self.publish_effort:
-            sim.model.request_state_attributes("mujoco:qfrc_actuator")
+            sim.require_observables(kinds={newton.solvers.SolverMuJoCo.ObservableKind.QFRC_ACTUATOR})
 
         self.position_std = p.get_float(key="position_noise_std", default=0.0, at_least=0.0)
         self.velocity_std = p.get_float(key="velocity_noise_std", default=0.0, at_least=0.0)
@@ -98,7 +99,7 @@ class SensorJointState(_Base):
         qd = to_numpy(arr=sim.state.joint_qd)[self.joint_qd_idx]
         effort = None
         if self.publish_effort:
-            effort = to_numpy(arr=getattr(sim.state, "mujoco").qfrc_actuator)[self.joint_qd_idx]
+            effort = to_numpy(arr=getattr(sim.observables, "qfrc_actuator", None))[self.joint_qd_idx]
             effort = effort + noise(sim=sim, std=self.effort_std, shape=n)
 
         self.data = _Data(

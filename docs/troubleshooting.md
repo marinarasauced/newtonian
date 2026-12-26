@@ -28,7 +28,9 @@
 | `robots has 2 entries but only one robot per sim is supported` | more than one robot | use one robot |
 | `error: can't copy '.../build/newtonian/...': doesn't exist or not a regular file` | with `--symlink-install`, `setup.py` runs from `build/newtonian`, which holds links from the earlier build to files that were since moved or deleted, for example in `descriptions/`, `config/` or `launch/` | `rm -rf build/newtonian install/newtonian`, then build again |
 | The viewer does not open on Wayland | GLFW uses Wayland | `export PYGLFW_LIBRARY_VARIANT=x11` |
-| `Couldn't find function overload for 'contact_force_fn'`, after `RuntimeWarning: MuJoCo dependency version mismatch with Newton's declared requirements` | `mujoco` or `mujoco_warp` is not the version that Newton needs | `pip install -r requirements.txt` |
+| `Couldn't find function overload for 'contact_force_fn'`, after `RuntimeWarning: MuJoCo dependency version mismatch with Newton's declared requirements` | `mujoco_core` or `mujoco_warp` is not the version that Newton needs | `pip install -r requirements.txt` |
+| `import mujoco` fails or loads MuJoCo 3 after an upgrade to Newton 1.9 | files of the old `mujoco` package remain next to `mujoco_core` | `pip uninstall -y mujoco`, then `pip install --force-reinstall --no-deps mujoco_core==4.1.0` |
+| `solver.type '...' does not give the observables [...], which the sensors need` | a sensor needs a solver observable (`body_qdd`, `contact_f`, `qfrc_actuator`) that the solver cannot give | use a different solver, or remove the sensor |
 
 ## Runtime
 

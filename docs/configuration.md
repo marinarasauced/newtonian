@@ -85,7 +85,7 @@ The physics time step is `1 / (frame_rate × substeps)`.
 
 ```yaml
 solver:
-  type: "mujoco"          # 'featherstone' | 'kamino' | 'mujoco' | 'xpbd'
+  type: "mujoco"          # 'featherstone' | 'kamino' | 'mujoco' | 'peach' | 'xpbd'
   mujoco:                 # arguments for the Newton solver of this type
     iterations: 50
   collision_args:         # optional; arguments for Newton's collision pipeline
@@ -101,6 +101,7 @@ Only the block that has the name of `type` is used. Its keys go to the Newton so
 | `mujoco` | MuJoCo | `use_mujoco_contacts: false` uses Newton's pipeline |
 | `kamino` | Newton's pipeline | `use_collision_detector: true` uses Kamino's own detector |
 | `featherstone`, `xpbd` | Newton's pipeline | |
+| `peach` | `SolverPeach` distance field | requires optional `newton_peach` package |
 
 **Capabilities.** A scene that needs a capability the solver does not have stops the build with an error.
 
@@ -110,6 +111,7 @@ Only the block that has the name of `type` is used. Its keys go to the Newton so
 | `featherstone` | yes | no | yes |
 | `kamino` | yes, with Newton's pipeline only | no | no |
 | `xpbd` | yes | no | yes |
+| `peach` | yes | no | yes |
 
 **Results with the racecar:**
 

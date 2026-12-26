@@ -41,14 +41,15 @@ class _Base(Sensor):
         self.frame_id = self.frame_id or "world"
         self.force_std = p.get_float(key="force_noise_std", default=0.0, at_least=0.0)
         sim.require_contacts()
+        sim.require_observables(kinds=self.sensor.solver_observable_kinds)
 
     def update(self, sim: NewtonianSimulator, cache: Cache) -> None:
         """
         Reads the contact force on each body.
         """
-        if sim.contacts is None:
-            raise ValueError("sensor cannot update when contacts are missing")
-        self.sensor.update(state=sim.state, contacts=sim.contacts)
+        if sim.contacts is None or sim.observables is None:
+            raise ValueError("sensor cannot update when contacts or observables are missing")
+        self.sensor.update(state=sim.state, contacts=sim.contacts, observables=sim.observables)
         self.data = to_numpy(arr=self.sensor.total_force)
 
     def _wrench(self, stamp: Time, data: np.ndarray) -> WrenchStamped:

@@ -11,7 +11,7 @@ from __future__ import annotations
 import newton
 import warp as wp
 
-from newtonian.modules.plugins.solvers.base import SOLVERS, Solver
+from newtonian.modules.plugins.solvers.base import BODY_QDD, CONTACT_F, SOLVERS, Solver
 
 
 @wp.kernel
@@ -43,7 +43,7 @@ def _estimate_contact_forces(
 ):
     """
     Writes the force of each rigid contact into 'force', from a penalty contact model.
-    Mirrors the Newton 1.8 Featherstone contact model: viscous friction 'kf * vt' up to the Coulomb limit 'mu * (fn + fd)'.
+    Mirrors the Newton 1.9 Featherstone contact model: viscous friction 'kf * vt' up to the Coulomb limit 'mu * (fn + fd)'.
     """
     tid = wp.tid()
     force[tid] = wp.spatial_vector()
@@ -161,27 +161,29 @@ class SolverFeatherstone(Solver):
     Newton Featherstone solver.
     """
     solver_cls = newton.solvers.SolverFeatherstone
+    fallback_observables = frozenset({BODY_QDD, CONTACT_F})
 
     @property
     def reports_contact_forces(self) -> bool:
         """
-        True; the forces are estimated after each frame.
+        True; the forces are estimated after each step.
         """
         return True
 
-    def update_contacts(self, solver: newton.solvers.SolverBase, contacts: newton.Contacts, state: newton.State) -> None:
+    def fill_observables(self, solver: newton.solvers.SolverBase, body_qd_prev: wp.array | None, state_out: newton.State, contacts: newton.Contacts | None, dt: float, observables: newton.solvers.SolverBase.Observables) -> None:
         """
-        Writes the estimated contact forces into 'contacts.force'.
+        Writes the finite-difference body accelerations and the estimated contact forces.
         """
-        if contacts.force is None or not contacts.rigid_contact_max:
+        super().fill_observables(solver=solver, body_qd_prev=body_qd_prev, state_out=state_out, contacts=contacts, dt=dt, observables=observables)
+        if contacts is None or not contacts.rigid_contact_max or not observables.is_requested(CONTACT_F):
             return
         model = solver.model
         wp.launch(
             kernel=_estimate_contact_forces,
             dim=contacts.rigid_contact_max,
             inputs=[
-                state.body_q,
-                state.body_qd,
+                state_out.body_q,
+                state_out.body_qd,
                 model.body_com,
                 model.shape_material_ke,
                 model.shape_material_kd,
@@ -203,7 +205,7 @@ class SolverFeatherstone(Solver):
                 contacts.rigid_contact_friction,
             ],
             outputs=[
-                contacts.force,
+                observables.contact_f,
             ],
             device=model.device,
         )

@@ -166,7 +166,7 @@ class NewtonianVisualizerNode(Node):
         """
         Opens the Newton GL viewer with soft overcast sky and no physics control panel.
         """
-        self.gl = newton.viewer.ViewerGL()
+        self.gl = newton.viewer.ViewerGL(legacy_gui=True)
         self.gl.renderer.sky_upper = _SKY_UPPER
         self.gl.renderer.sky_lower = _SKY_LOWER
         self.gl.wind = None
