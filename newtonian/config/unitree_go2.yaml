@@ -14,7 +14,7 @@
       real_time_factor: 1.0
 
     solver:
-      type: "peach"                    # 'mujoco' | 'peach' | 'featherstone' | 'kamino' | 'xpbd'
+      type: "mujoco"                   # 'mujoco' | 'peach' | 'featherstone' | 'kamino' | 'xpbd'
 
       mujoco:
         iterations: 50

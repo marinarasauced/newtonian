@@ -5,6 +5,7 @@
     solver:
       mujoco:
         nconmax: 850
+        njmax: 3000
 
     environments:
       ground:
